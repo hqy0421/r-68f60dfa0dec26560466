@@ -4,7 +4,9 @@ package objectcount
 import (
 	"context"
 
+	"github.com/powerhome/pac-quota-controller/pkg/kubernetes/job"
 	"github.com/powerhome/pac-quota-controller/pkg/kubernetes/quota"
+	"github.com/powerhome/pac-quota-controller/pkg/kubernetes/usage"
 	"go.uber.org/zap"
 	appsv1 "k8s.io/api/apps/v1"
 	autoscalingv1 "k8s.io/api/autoscaling/v1"
@@ -58,6 +60,13 @@ func (c *ObjectCountCalculator) CalculateUsage(
 	namespace string,
 	resourceName corev1.ResourceName) (resource.Quantity, error) {
 	correlationID := quota.GetCorrelationID(ctx)
+
+	// Job parallel-slot budget is derived from spec.parallelism and run state,
+	// not object count. Delegate to the dedicated Job calculator.
+	if usage.IsJobParallelismResource(resourceName) {
+		calc := job.NewJobParallelismCalculator(c.Client, c.logger)
+		return calc.CalculateUsage(ctx, namespace, resourceName)
+	}
 
 	newList, ok := listConstructors[resourceName]
 	if !ok {

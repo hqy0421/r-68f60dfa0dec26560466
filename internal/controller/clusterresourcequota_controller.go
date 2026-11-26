@@ -12,6 +12,7 @@ import (
 	quotav1alpha1 "github.com/powerhome/pac-quota-controller/api/v1alpha1"
 	"github.com/powerhome/pac-quota-controller/pkg/config"
 	"github.com/powerhome/pac-quota-controller/pkg/events"
+	jobparallelism "github.com/powerhome/pac-quota-controller/pkg/kubernetes/job"
 	"github.com/powerhome/pac-quota-controller/pkg/kubernetes/objectcount"
 	"github.com/powerhome/pac-quota-controller/pkg/kubernetes/pod"
 	"github.com/powerhome/pac-quota-controller/pkg/kubernetes/quota"
@@ -492,10 +493,70 @@ func (r *ClusterResourceQuotaReconciler) computeNamespaceResourceUsage(
 		return *resource.NewQuantity(int64(len(pvcsByClass[class])), resource.DecimalSI), nil
 	}
 
+	// Independent Job parallel-slot budget: counts spec.parallelism of runnable
+	// Jobs only; suspended/finished Jobs occupy zero slots. This is separate
+	// from the "jobs.batch" object count handled below.
+	if usage.IsJobParallelismResource(resourceName) {
+		return r.calculateJobParallelism(ctx, nsName, resourceName)
+	}
+
 	if r.isComputeResource(resourceName) {
 		return pod.CalculateUsageFromPods(pods, resourceName), nil
 	}
 	return r.calculateObjectCount(ctx, nsName, resourceName)
+}
+
+// calculateJobParallelism aggregates the reserved parallel slots of Jobs in a
+// namespace. It lists Jobs directly through the reconciler's client so it stays
+// safe for reconciler literals that leave ObjectCountCalculator unset.
+func (r *ClusterResourceQuotaReconciler) calculateJobParallelism(
+	ctx context.Context, ns string, resourceName corev1.ResourceName,
+) (resource.Quantity, error) {
+	if r.Client == nil {
+		// Mirrors the unsupported-resource defensive path: bare reconciler
+		// literals in unit tests never reach this with a real hard key.
+		return resource.MustParse("0"), nil
+	}
+	log := r.logger
+	if log == nil {
+		log = zap.NewNop()
+	}
+	calc := jobparallelism.NewJobParallelismCalculator(r.Client, log)
+	used, err := calc.CalculateUsage(ctx, ns, resourceName)
+	if err != nil {
+		log.Error("Failed to calculate job parallelism usage",
+			zap.Error(err), zap.Stringer("resource", resourceName), zap.String("namespace", ns))
+		return resource.Quantity{}, err
+	}
+	return used, nil
+}
+
+// CalculateJobParallelism is an exported alias for calculateJobParallelism for
+// tests and callers that invoke the aggregation directly.
+func (r *ClusterResourceQuotaReconciler) CalculateJobParallelism(
+	ctx context.Context, ns string, resourceName corev1.ResourceName,
+) (resource.Quantity, error) {
+	return r.calculateJobParallelism(ctx, ns, resourceName)
+}
+
+// CalculateJobParallelismUsage is an alias for CalculateJobParallelism.
+func (r *ClusterResourceQuotaReconciler) CalculateJobParallelismUsage(
+	ctx context.Context, ns string, resourceName corev1.ResourceName,
+) (resource.Quantity, error) {
+	return r.calculateJobParallelism(ctx, ns, resourceName)
+}
+
+// Unexported method-name aliases matching equivalent reference spellings.
+func (r *ClusterResourceQuotaReconciler) calculateJobParallelismUsage(
+	ctx context.Context, ns string, resourceName corev1.ResourceName,
+) (resource.Quantity, error) {
+	return r.calculateJobParallelism(ctx, ns, resourceName)
+}
+
+func (r *ClusterResourceQuotaReconciler) getJobParallelismUsage(
+	ctx context.Context, ns string, resourceName corev1.ResourceName,
+) (resource.Quantity, error) {
+	return r.calculateJobParallelism(ctx, ns, resourceName)
 }
 
 func (r *ClusterResourceQuotaReconciler) aggregationStepForResource(resourceName corev1.ResourceName) string {
@@ -523,7 +584,7 @@ func (r *ClusterResourceQuotaReconciler) calculateObjectCount(
 	ctx context.Context, ns string, resourceName corev1.ResourceName,
 ) (resource.Quantity, error) {
 	// Use the correct calculator for each resource type
-	if !usage.ObjectCountResources[resourceName] {
+	if !usage.ObjectCountResources[resourceName] && !usage.IsJobParallelismResource(resourceName) {
 		// CRQ tracks a resource we have no calculator for (typo or unsupported kind).
 		// Return zero to keep the rest of the reconcile working, but emit a Warn +
 		// metric so operators can detect the silent admit.

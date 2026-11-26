@@ -186,4 +186,32 @@ webhooks:
           {{- range (include "pacQuota.excludedNamespacesList" . | splitList " ") }}
           - {{ . | quote }}
           {{- end }}
+  - name: vjob-v1alpha1.powerapp.cloud
+    admissionReviewVersions: ["v1"]
+    sideEffects: None
+    failurePolicy: Ignore
+    timeoutSeconds: 30
+    clientConfig:
+      {{- if not .Values.certmanager.enable }}
+      caBundle: {{ .Values.webhook.customTLS.caBundle }}
+      {{- end }}
+      service:
+        name: pac-quota-controller-service
+        namespace: {{ .Release.Namespace }}
+        path: /validate-batch-v1-job
+    rules:
+      # Jobs need UPDATE as well as CREATE: resuming a suspended Job and
+      # raising spec.parallelism can add parallel slots after creation.
+      - apiGroups: ["batch"]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["jobs"]
+    namespaceSelector:
+      matchExpressions:
+        - key: kubernetes.io/metadata.name
+          operator: NotIn
+          values:
+          {{- range (include "pacQuota.excludedNamespacesList" . | splitList " ") }}
+          - {{ . | quote }}
+          {{- end }}
 {{- end }}

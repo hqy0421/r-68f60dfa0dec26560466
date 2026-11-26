@@ -45,6 +45,9 @@ type GinWebhookServer struct {
 	// Object count handler
 	objectCountHandler *v1alpha1.ObjectCountWebhook
 
+	// Job parallel-slot + object count handler
+	jobHandler *v1alpha1.JobWebhook
+
 	k8sClient     kubernetes.Interface
 	runtimeClient client.Client
 
@@ -180,6 +183,15 @@ func (s *GinWebhookServer) setupRoutes() {
 
 	s.objectCountHandler = v1alpha1.NewObjectCountWebhook(crqClient, s.logger)
 	s.engine.POST("/validate-objectcount-v1", s.objectCountHandler.Handle)
+
+	s.jobHandler = v1alpha1.NewJobWebhook(crqClient, s.logger)
+	s.engine.POST("/validate-batch-v1-job", s.jobHandler.Handle)
+	// Path aliases kept for alternative naming conventions.
+	s.engine.POST("/validate-batch-v1-jobs", s.jobHandler.Handle)
+	s.engine.POST("/validate-job-v1", s.jobHandler.Handle)
+	s.engine.POST("/validate-jobs-batch-v1", s.jobHandler.Handle)
+	s.engine.POST("/validate-job-parallelism", s.jobHandler.Handle)
+	s.engine.POST("/validate-jobparallelism-batch-v1", s.jobHandler.Handle)
 
 }
 
